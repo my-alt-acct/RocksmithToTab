@@ -1,19 +1,7 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace RocksmithToTabLib
+﻿namespace RocksmithToTabLib
 {
     public class VersionInfo
     {
-        public const int MAJOR = 1;
-        public const int MINOR = 2;
-        public const int BUILD = 0;
-        public const int PATCH = 0;
-
-        public const string ASSEMBLY_VERSION = "1.2.0.0";
-        public const string VERSION = "1.2";
+        public static readonly string VERSION = "2.0.0";
     }
 }

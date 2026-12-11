@@ -1,22 +1,20 @@
-﻿using Avalonia;
+﻿using System;
 using System.Text;
+using Avalonia;
 
 namespace RocksmithToTabGUI;
 
 internal static class Program
 {
-    [System.STAThread]
+    [STAThread]
     public static void Main(string[] args)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 
     public static AppBuilder BuildAvaloniaApp()
-    {
-        return AppBuilder.Configure<App>()
+        => AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .LogToTrace();
-    }
 }

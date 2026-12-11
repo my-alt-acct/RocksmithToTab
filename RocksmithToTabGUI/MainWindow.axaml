@@ -1,46 +1,165 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:RocksmithToTabGUI"
         x:Class="RocksmithToTabGUI.MainWindow"
-        Width="470"
-        Height="480"
-        MinWidth="430"
-        MinHeight="430"
-        Title="Rocksmith To Tab Converter">
-  <Grid RowDefinitions="Auto,*" Margin="14">
-    <TextBlock Text="Rocksmith To Tab Converter" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10" />
+        Width="940"
+        Height="680"
+        MinWidth="760"
+        MinHeight="560"
+        DragDrop.AllowDrop="True"
+        Title="Rocksmith To Tab Converter v2.0">
 
-    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-      <StackPanel Spacing="10">
-        <TextBlock Text="Rocksmith 2014 directory:" />
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-          <TextBox x:Name="RocksmithFolder" Grid.Column="0" Width="390" HorizontalAlignment="Left" />
-          <Button Grid.Column="1" Content="..." Width="34" Click="RocksmithFolderSelect_Click" />
-        </Grid>
+  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="16" RowSpacing="12">
 
-        <TextBlock Text="Where do you want to save the created tabs?" />
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-          <TextBox x:Name="OutputFolder" Grid.Column="0" Width="390" HorizontalAlignment="Left" />
-          <Button Grid.Column="1" Content="..." Width="34" Click="OutputFolderSelect_Click" />
-        </Grid>
-
-        <TextBlock Text="Please select the output file format:" />
-        <ComboBox x:Name="OutputFormat" SelectedIndex="0">
-          <ComboBoxItem Content=".gp5 (Guitar Pro 5 / TuxGuitar)" />
-          <ComboBoxItem Content=".gpx (Guitar Pro 6)" />
-          <ComboBoxItem Content=".gpif (Guitar Pro 6)" />
-        </ComboBox>
-
-        <TextBlock Text="Filename template for generated tabs. If you don't know what this does, leave it at its default value!" TextWrapping="Wrap" />
-        <TextBox x:Name="FileNameTemplate" Width="390" HorizontalAlignment="Left" />
-
-        <TextBlock Text="Incremental tab generation?" />
-        <ComboBox x:Name="IncrementalGeneration" SelectedIndex="1">
-          <ComboBoxItem Content="Generate tabs for all installed tracks" />
-          <ComboBoxItem Content="Only create tabs for tracks added since last run" />
-        </ComboBox>
-
-        <Button Content="Create tabs!" HorizontalAlignment="Center" Margin="0,8,0,0" Click="CreateTabs_Click" />
+    <!-- Header -->
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+      <StackPanel Spacing="2">
+        <TextBlock Text="Rocksmith To Tab Converter" FontSize="20" FontWeight="SemiBold" />
+        <TextBlock Text="Convert individual .psarc / .xml files or folders to Guitar Pro 8 (with embedded audio), GP5, or GPX"
+                   FontSize="12" Opacity="0.72" />
       </StackPanel>
-    </ScrollViewer>
+      <Border Grid.Column="1" VerticalAlignment="Center" CornerRadius="12" Padding="10,4"
+              Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+        <TextBlock Text="v2.0 • GP8 + Audio" FontSize="11" FontWeight="SemiBold" Opacity="0.85" />
+      </Border>
+    </Grid>
+
+    <!-- Source Toolbar -->
+    <Border Grid.Row="1" CornerRadius="8" Padding="10"
+            Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+        <Button x:Name="AddFilesButton" Grid.Column="0" Content="Add Files..." Click="AddFiles_Click" />
+        <Button x:Name="AddFolderButton" Grid.Column="1" Content="Add Folder..." Click="AddFolder_Click" />
+        <Button x:Name="DetectRocksmithButton" Grid.Column="2" Content="Detect Rocksmith" Click="DetectRocksmith_Click" />
+        <TextBlock x:Name="SourceSummaryLabel" Grid.Column="3" VerticalAlignment="Center"
+                   Margin="6,0" FontSize="12" Opacity="0.78"
+                   Text="Drop .psarc / .xml files or folders anywhere on this window" TextTrimming="CharacterEllipsis" />
+        <Button x:Name="ClearSourcesButton" Grid.Column="4" Content="Clear" Click="ClearSources_Click" />
+      </Grid>
+    </Border>
+
+    <!-- Main Two-Column Content -->
+    <Grid Grid.Row="2" ColumnDefinitions="1.35*,12,1*">
+
+      <!-- Left Column: Song & Arrangement Browser -->
+      <Border Grid.Column="0" CornerRadius="8" Padding="12"
+              Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+            <TextBox x:Name="SearchBox" Grid.Column="0" Watermark="Search artist, title, album, or file..."
+                     TextChanged="SearchBox_TextChanged" />
+            <Button Grid.Column="1" Content="All" Click="SelectAll_Click" Padding="10,5" />
+            <Button Grid.Column="2" Content="None" Click="SelectNone_Click" Padding="10,5" />
+          </Grid>
+
+          <TextBlock x:Name="SelectionSummaryLabel" Grid.Row="1" FontSize="12" Opacity="0.75"
+                     Text="No songs loaded yet." />
+
+          <Grid Grid.Row="2">
+            <ListBox x:Name="SongListBox" Background="Transparent" BorderThickness="0">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="local:SongListItem">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="2,3">
+                    <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                              VerticalAlignment="Center" Click="SongCheckBox_Click" />
+                    <StackPanel Grid.Column="1" Spacing="1">
+                      <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding DisplaySubtitle}" FontSize="11" Opacity="0.72" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+
+            <Border x:Name="EmptyStatePanel" IsVisible="True" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Padding="20" CornerRadius="8">
+              <StackPanel Spacing="6" HorizontalAlignment="Center">
+                <TextBlock Text="No songs loaded" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Opacity="0.7" />
+                <TextBlock Text="Click 'Add Files...' to pick individual .psarc or .xml files,&#x0a;'Add Folder...' to scan a directory, or drag and drop files here."
+                           TextAlignment="Center" FontSize="12" Opacity="0.6" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Grid>
+      </Border>
+
+      <!-- Right Column: Export & Conversion Settings -->
+      <Border Grid.Column="2" CornerRadius="8" Padding="12"
+              Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Output Format" FontWeight="SemiBold" FontSize="12" />
+              <ComboBox x:Name="OutputFormat" SelectedIndex="0" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content=".gp — Guitar Pro 8 + Embedded Audio" />
+                <ComboBoxItem Content=".gp — Guitar Pro 8 (Tab Only)" />
+                <ComboBoxItem Content=".gp5 — Guitar Pro 5 / TuxGuitar" />
+                <ComboBoxItem Content=".gpx — Guitar Pro 6" />
+                <ComboBoxItem Content=".gpif — GPIF XML" />
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Output Folder" FontWeight="SemiBold" FontSize="12" />
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <TextBox x:Name="OutputFolder" Grid.Column="0" />
+                <Button Grid.Column="1" Content="..." Width="34" Click="OutputFolderSelect_Click" />
+                <Button Grid.Column="2" Content="Open" Click="OpenOutputFolder_Click" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Filename Template" FontWeight="SemiBold" FontSize="12" />
+              <TextBox x:Name="FileNameTemplate" Text="{}{artist} - {title}" />
+              <TextBlock Text="Tokens: {artist}, {title}, {album}, {year}, {identifier}, {archive}"
+                         FontSize="11" Opacity="0.65" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Arrangements to Include" FontWeight="SemiBold" FontSize="12" />
+              <StackPanel Orientation="Horizontal" Spacing="14">
+                <CheckBox x:Name="ArrLeadCheck" Content="Lead" IsChecked="True" />
+                <CheckBox x:Name="ArrRhythmCheck" Content="Rhythm" IsChecked="True" />
+                <CheckBox x:Name="ArrBassCheck" Content="Bass" IsChecked="True" />
+              </StackPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="6">
+              <TextBlock Text="Conversion Upgrades" FontWeight="SemiBold" FontSize="12" />
+              <CheckBox x:Name="SmoothTempoCheck" Content="Smooth per-bar tempo jitter (±4 BPM)" IsChecked="True" />
+              <CheckBox x:Name="PreserveRestsCheck" Content="Preserve rests &amp; explicit sustains" IsChecked="True" />
+              <CheckBox x:Name="AnchorFingeringCheck" Content="Infer fingering from hand anchors" IsChecked="True" />
+              <CheckBox x:Name="SplitArrangementsCheck" Content="Split each arrangement into its own file" IsChecked="False" />
+              <CheckBox x:Name="IncrementalCheck" Content="Incremental (only files newer than last run)" IsChecked="False" />
+            </StackPanel>
+
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <!-- Footer: Progress, Collapsible Log, and Convert Action -->
+    <Border Grid.Row="3" CornerRadius="8" Padding="12"
+            Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+          <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+            <TextBlock x:Name="StatusLabel" Text="Ready." FontSize="12" TextTrimming="CharacterEllipsis" />
+            <ProgressBar x:Name="ConversionProgressBar" Minimum="0" Maximum="100" Value="0" Height="8" />
+          </StackPanel>
+          <Button x:Name="CancelButton" Grid.Column="1" Content="Cancel" IsEnabled="False" Click="Cancel_Click"
+                  VerticalAlignment="Center" Padding="14,8" />
+          <Button x:Name="ConvertButton" Grid.Column="2" Content="Convert Tabs" Click="Convert_Click"
+                  VerticalAlignment="Center" Padding="18,8" FontWeight="SemiBold" />
+        </Grid>
+
+        <Expander x:Name="LogExpander" Header="Conversion Log" IsExpanded="False">
+          <TextBox x:Name="LogOutput" Height="110" IsReadOnly="True" AcceptsReturn="True"
+                   TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" FontSize="11" />
+        </Expander>
+      </StackPanel>
+    </Border>
+
   </Grid>
 </Window>

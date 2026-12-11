@@ -6,11 +6,10 @@
     <RootNamespace>RocksmithToTabGUI</RootNamespace>
     <AssemblyName>RocksmithToTabGUI</AssemblyName>
     <ApplicationIcon>logo.ico</ApplicationIcon>
-    <!-- x86 required on Windows: RocksmithToolkitLib.dll is a 32-bit x86 managed assembly -->
-    <Version>1.1.0.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
-    <Copyright>Copyright © Holger Frydrych 2016,  Tobias Wahl 2024 / 2026</Copyright>
+    <Version>2.0.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <Copyright>Copyright © Holger Frydrych 2016, Tobias Wahl 2024 / 2026</Copyright>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
@@ -19,11 +18,9 @@
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
-    <PackageReference Include="CommandLineParser" />
     <PackageReference Include="System.Configuration.ConfigurationManager" />
   </ItemGroup>
 
-  <!-- Wire Properties\Settings.settings for Visual Studio SettingsSingleFileGenerator -->
   <ItemGroup>
     <None Update="Properties\Settings.settings">
       <Generator>SettingsSingleFileGenerator</Generator>
@@ -38,14 +35,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RocksmithToTabLib\RocksmithToTabLib.csproj" />
-    <ProjectReference Include="..\RocksmithToTab\RocksmithToTab.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
-
-  <Target Name="CopyRocksmithToTabDll" AfterTargets="Build">
-    <Copy
-      SourceFiles="$(MSBuildThisFileDirectory)..\RocksmithToTab\bin\$(Configuration)\net10.0\RocksmithToTab.dll"
-      DestinationFolder="$(TargetDir)"
-      SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>

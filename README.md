@@ -1,115 +1,84 @@
-# RocksmithToTab
+# RocksmithToTab v2.0
 
-RocksmithToTab converts Rocksmith 2014 arrangements from `.psarc` archives to Guitar Pro formats (`.gp5`, `.gpx`) and GPIF (`.gpif`).
+RocksmithToTab converts Rocksmith 2014 arrangements from `.psarc` archives (or individual `.xml` arrangement files) into Guitar Pro tabs:
+- **`.gp` (Guitar Pro 8 + Embedded Audio, `gp+a`)** — embeds the decoded song audio (`.wem` → Ogg Vorbis with exact granule sync) inside the `.gp` archive, locked measure-by-measure via 44.1 kHz `<SyncPoint>` automations
+- **`.gp` (Guitar Pro 8 tab only, `gp`)**
+- **`.gp5` (Guitar Pro 5 / TuxGuitar)**
+- **`.gpx` / `.gpif` (Guitar Pro 6)**
 
-The repository is now fully migrated to SDK-style .NET projects and targets `net10.0` across all active projects.
+Built on SDK-style **.NET 10** with a cross-platform **Avalonia UI** desktop app and a shared in-process conversion library (`RocksmithToTabLib`).
 
-## What This Repository Contains
+## What's New in v2.0
 
-- `RocksmithToTab`: CLI converter
-- `RocksmithToTabGUI`: Avalonia desktop GUI
-- `RocksmithToTabLib`: conversion and archive processing logic
-- `RocksmithToolkitLib`: source-based toolkit compatibility layer used by this solution
-
-## Current State (Post-Migration)
-
-- All projects target `net10.0`
-- Legacy root DLL dependencies have been removed from project `HintPath` references
-- `RocksmithToolkitLib` is built from source inside this repository
-
-## Screenshots
-
-Main window:
-![GUI](pics/Gui1.png)
-
-Convertion dialog:
-![GUI](pics/Gui2.png)
+- **Native Guitar Pro 8 (`.gp`) exporter** (`Gp8Exporter`) with standard ZIP packaging (`VERSION`, `Content/score.gpif`, `PartConfiguration`, `LayoutConfiguration`, `BinaryStylesheet`) and O(N) XML deduplication.
+- **Pure-C# Guitar Pro 8 embedded backing audio (`gp+a`)**: parses Wwise `.bnk` (`DIDX`/`HIRC`) inside `.psarc` archives, converts `.wem` Wwise Vorbis to seekable revorbed `.ogg` natively (using embedded aoTuV 6.03 / standard codebooks — zero external executables required), and emits per-bar `<SyncPoint>` markers + `<BackingTrack>` `FramePadding` from Rocksmith's beat map and `SongOffset`.
+- **Redesigned Avalonia desktop GUI**:
+  - **Individual file selection** (`Add Files...` for `.psarc` or `.xml`) and **drag-and-drop** anywhere onto the window — no Rocksmith installation or `songs.psarc` required.
+  - **Folder scan** (`Add Folder...`) and updated **Detect Rocksmith** (reads modern Steam `libraryfolders.vdf` on Windows, macOS, and Linux).
+  - **Searchable song & arrangement browser** with checkboxes for individual songs, Lead/Rhythm/Bass filtering, and conversion quality toggles.
+  - **In-process conversion** with real-time progress bar, cancel button, and live log (no CLI process scraping).
+- **Upgraded conversion engine**:
+  - Beat-coherent rhythm quantization (`RhythmDetector`) that eliminates stray isolated triplets on humanized straight passages while preserving true triplets.
+  - Configurable per-bar tempo jitter smoothing (±4 BPM default) without disturbing exact bar timestamps used for GP8 audio sync.
+  - Rest & explicit sustain preservation (stops stretching unsustained notes across barlines).
+  - Left-hand fingering inference from Rocksmith hand-position `Anchors`.
+  - Bug fixes: bass tuning detection (`Arrangement` instead of song `Title`), split-slide start timestamps, negative capo chord diagram frets (GP7/8 import fix), non-recursive directory scans, `IDisposable` stream cleanup on `PsarcBrowser`/`PSARC`, and null-safe manifest parsing.
 
 ## Requirements
 
-- .NET 10 SDK
-- Rocksmith 2014 installation (for `songs.psarc` and DLC archives)
+- .NET 10 SDK (to build/run from source)
 
-Notes:
+## Build & Test
 
-- If automatic Rocksmith path detection does not work on your system, select the folder manually in the GUI.
-
-## Build
-
-From repository root:
-
-```powershell
-dotnet build .\RocksmithToTab.sln
+```bash
+dotnet build RocksmithToTab.sln -c Release
+dotnet test RocksmithToTab.sln -c Release
 ```
 
 ## Run
 
-### GUI
+### Desktop GUI
 
-```powershell
-dotnet run --project .\RocksmithToTabGUI\
+```bash
+dotnet run --project RocksmithToTabGUI/
 ```
 
-### CLI
+### Command Line
 
-```powershell
-dotnet run --project .\RocksmithToTab\ -- <input>
+```bash
+# Convert a single .psarc to Guitar Pro 8 with embedded backing audio
+dotnet run --project RocksmithToTab/ -- path/to/song_p.psarc -f gp+a -o ./tabs
+
+# Convert a single .psarc to Guitar Pro 8 (tab only)
+dotnet run --project RocksmithToTab/ -- path/to/song_p.psarc -f gp -o ./tabs
+
+# List songs and arrangements inside an archive
+dotnet run --project RocksmithToTab/ -- path/to/song_p.psarc -l
+
+# Batch-convert a folder recursively with split arrangements
+dotnet run --project RocksmithToTab/ -- path/to/dlc -r -t -f gp+a -o ./tabs
 ```
 
-Examples:
+### CLI Options
 
-```powershell
-# Convert one archive
-dotnet run --project .\RocksmithToTab\ -- "C:\Path\To\dlc\song_p.psarc"
-
-# Convert all archives in a folder recursively
-dotnet run --project .\RocksmithToTab\ -- "C:\Path\To\Rocksmith2014" -r
-```
-
-## CLI Options
-
-Current options (from `--help`):
-
-- `-l, --list`: List songs in archive(s) only
-- `-s, --songs`: Comma-separated song filter
-- `-a, --arr`: Comma-separated arrangement filter
-- `-t, --split`: Export each arrangement into its own file
-- `-d, --diff`: Difficulty level (default: `255`)
-- `-o, --outdir`: Output directory (default: `rocksmith_tabs`)
-- `-f, --format`: Output format (`gp5`, `gpx`, `gpif`)
-- `-n, --name`: Output filename template (default: `{artist} - {title}`)
-- `-x, --xml`: Treat input as XML files instead of archives
-- `-r, --recursive`: Scan subdirectories when input is a directory
-- `-i, --incremental`: Convert only files added since last run
-
-## Filename Template Fields
-
-Supported placeholders in `--name`:
-
-- `{artist}`
-- `{title}`
-- `{album}`
-- `{year}`
-- `{identifier}`
-
-(Unknown fields are left untouched.)
-
-## Known Limitations
-
-- Rhythm reconstruction is heuristic-based because Rocksmith data is timing-centric.
-- Some arrangements can fail to parse due to malformed or unusual source data.
-- A few legacy package warnings remain (`NU1701` and one advisory warning) and are tracked separately.
-
-## Legal Notice
-
-Generated tabs are intended for personal use only. Rights remain with Ubisoft and the respective artists/composers.
+| Flag | Description |
+|---|---|
+| `-f, --format` | `gp` (default, GP8), `gp+a` (GP8 + embedded audio), `gp5`, `gpx`, `gpif` |
+| `-o, --outdir` | Output directory (default: `rocksmith_tabs`) |
+| `-n, --name` | Output filename template (default: `{artist} - {title}`) |
+| `-l, --list` | List songs and arrangements without converting |
+| `-s, --songs` | Comma-separated song identifiers to include |
+| `-a, --arr` | Comma-separated arrangements to include (e.g. `lead,bass`) |
+| `-t, --split` | Write a separate file per arrangement |
+| `-d, --diff` | Difficulty level (default: `255` = max) |
+| `-x, --xml` | Treat inputs as Rocksmith XML arrangement files |
+| `-r, --recursive` | Scan subdirectories recursively |
+| `-i, --incremental` | Only convert archives modified since the last run |
+| `--no-smooth-tempo` | Disable per-bar BPM jitter smoothing |
+| `--tempo-threshold` | Minimum BPM delta to emit a tempo marker (default: `4`) |
+| `--no-rests` | Legacy note-stretching behavior across barlines |
+| `--no-anchor-fingering` | Disable fingering inference from Rocksmith anchors |
 
 ## License
 
-- Project license: see `LICENSE.md` (BSD-2-Clause)
-- Third-party attribution and licensing status: see `THIRD_PARTY_NOTICES.md`
-
-## Acknowledgements
-
-- Original RocksmithToTab work by Holger Frydrych
-- Community research and tooling around Rocksmith formats
+BSD-2-Clause (see [LICENSE.md](LICENSE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
