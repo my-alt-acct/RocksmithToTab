@@ -35,6 +35,17 @@ dotnet build RocksmithToTab.sln -c Release
 dotnet test RocksmithToTab.sln -c Release
 ```
 
+## Publish Standalone Windows `.exe`
+
+```bash
+dotnet publish RocksmithToTabGUI/RocksmithToTabGUI.csproj \
+  -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:DebugType=None -p:DebugSymbols=false -o ./publish/win-x64
+```
+
+Prebuilt single-file Windows (`win-x64`) and Linux (`linux-x64`) packages are also built automatically by GitHub Actions (`.github/workflows/release.yml`) on every push and attached to tagged releases.
+
 ## Run
 
 ### Desktop GUI

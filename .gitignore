@@ -1,6 +1,7 @@
 .vs/*
-.github/*
 .vscode/*
+dist/
+publish/
 
 RocksmithToolkitLib/bin/*
 RocksmithToolkitLib/obj/*
@@ -15,6 +16,9 @@ RocksmithToTab/publish/*
 RocksmithToTabGUI/bin/*
 RocksmithToTabGUI/obj/*
 RocksmithToTabGUI/publish/*
+
+RocksmithToTabLib.Tests/bin/*
+RocksmithToTabLib.Tests/obj/*
 
 
 RocksmithToTab*.suo

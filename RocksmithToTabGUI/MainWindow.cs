@@ -153,13 +153,20 @@ public partial class MainWindow : Window
 
     private void MainWindow_Opened(object sender, EventArgs e)
     {
-        var settings = Properties.Settings.Default;
+        var settings = AppSettings.Load();
         outputFolder.Text = settings.OutputFolder;
         fileNameTemplate.Text = string.IsNullOrWhiteSpace(settings.FileNameTemplate)
             ? "{artist} - {title}"
             : settings.FileNameTemplate;
         outputFormat.SelectedIndex = Math.Clamp(settings.OutputFormat, 0, FormatCodes.Length - 1);
-        incrementalCheck.IsChecked = settings.IncrementalGeneration == 1;
+        incrementalCheck.IsChecked = settings.Incremental;
+        smoothTempoCheck.IsChecked = settings.SmoothTempo;
+        preserveRestsCheck.IsChecked = settings.PreserveRests;
+        anchorFingeringCheck.IsChecked = settings.AnchorFingering;
+        splitArrangementsCheck.IsChecked = settings.SplitArrangements;
+        arrLeadCheck.IsChecked = settings.IncludeLead;
+        arrRhythmCheck.IsChecked = settings.IncludeRhythm;
+        arrBassCheck.IsChecked = settings.IncludeBass;
 
         if (string.IsNullOrWhiteSpace(outputFolder.Text))
         {
@@ -172,11 +179,20 @@ public partial class MainWindow : Window
     {
         _cts?.Cancel();
 
-        var settings = Properties.Settings.Default;
-        settings.OutputFolder = outputFolder.Text ?? string.Empty;
-        settings.FileNameTemplate = fileNameTemplate.Text ?? "{artist} - {title}";
-        settings.OutputFormat = Math.Clamp(outputFormat.SelectedIndex, 0, FormatCodes.Length - 1);
-        settings.IncrementalGeneration = incrementalCheck.IsChecked == true ? 1 : 0;
+        var settings = new AppSettings
+        {
+            OutputFolder = outputFolder.Text ?? string.Empty,
+            FileNameTemplate = string.IsNullOrWhiteSpace(fileNameTemplate.Text) ? "{artist} - {title}" : fileNameTemplate.Text,
+            OutputFormat = Math.Clamp(outputFormat.SelectedIndex, 0, FormatCodes.Length - 1),
+            Incremental = incrementalCheck.IsChecked == true,
+            SmoothTempo = smoothTempoCheck.IsChecked == true,
+            PreserveRests = preserveRestsCheck.IsChecked == true,
+            AnchorFingering = anchorFingeringCheck.IsChecked == true,
+            SplitArrangements = splitArrangementsCheck.IsChecked == true,
+            IncludeLead = arrLeadCheck.IsChecked == true,
+            IncludeRhythm = arrRhythmCheck.IsChecked == true,
+            IncludeBass = arrBassCheck.IsChecked == true
+        };
         settings.Save();
     }
 
