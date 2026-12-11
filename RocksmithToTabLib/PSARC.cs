@@ -7,10 +7,10 @@
 /// since I couldn't figure out a sensible way to do both without severely breaking
 /// the interface.
 
-using zlib;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
@@ -336,32 +336,47 @@ namespace RocksmithToTabLib
                 {
                     reader.BaseStream.Position = (long)entry.Offset;
                     uint num = entry.zIndex;
-                    do
+                    uint expectedBlocks = (uint)((entry.Length + blockSize - 1) / blockSize);
+                    for (uint blockIdx = 0; blockIdx < expectedBlocks; blockIdx++, num++)
                     {
-                        if (zLengths[num] == 0)
+                        long remaining = (long)entry.Length - output.Length;
+                        int expectedBlockOut = (int)Math.Min((long)blockSize, remaining);
+                        uint zLen = zLengths[num];
+                        if (zLen == 0)
                         {
                             byte[] array = reader.ReadBytes((int)blockSize);
-                            output.Write(array, 0, (int)blockSize);
+                            output.Write(array, 0, Math.Min(expectedBlockOut, array.Length));
                         }
-                        else
+                        else if (zLen == (uint)expectedBlockOut)
                         {
-                            ushort num2 = reader.ReadUInt16();
-                            reader.BaseStream.Position -= 2;
-                            byte[] array = reader.ReadBytes((int)zLengths[num]);
-                            if (IsZlibHeader(num2))
+                            // Usually an uncompressed final block, though in rare archives a
+                            // zlib-compressed block happens to have compressedSize == uncompressedSize.
+                            // Only accept inflation if it passes full deflate + Adler-32 AND matches
+                            // expectedBlockOut exactly; otherwise keep the raw uncompressed bytes.
+                            byte[] array = reader.ReadBytes((int)zLen);
+                            if (IsZlibHeader(array) && TryInflateZlib(array, out byte[] inflated) && inflated.Length == expectedBlockOut)
                             {
-                                ZOutputStream zOutputStream = new ZOutputStream(output);
-                                zOutputStream.Write(array, 0, array.Length);
-                                zOutputStream.Flush();
+                                output.Write(inflated, 0, inflated.Length);
                             }
                             else
                             {
                                 output.Write(array, 0, array.Length);
                             }
                         }
-                        num += 1;
+                        else
+                        {
+                            byte[] array = reader.ReadBytes((int)zLen);
+                            if (IsZlibHeader(array) && TryInflateZlib(array, out byte[] inflated) && inflated.Length == expectedBlockOut)
+                            {
+                                output.Write(inflated, 0, inflated.Length);
+                            }
+                            else
+                            {
+                                throw new InvalidDataException(
+                                    $"Corrupt or invalid zlib block {blockIdx} in PSARC entry '{entry.Name}' (stored {zLen} bytes, expected {expectedBlockOut} bytes uncompressed).");
+                            }
+                        }
                     }
-                    while (output.Length < (long)entry.Length);
                 }
                 output.Flush();
                 output.Seek(0, SeekOrigin.Begin);
@@ -369,10 +384,34 @@ namespace RocksmithToTabLib
                 return output;
             }
 
-            private static bool IsZlibHeader(ushort beHeader)
+            private static bool IsZlibHeader(byte[] data)
             {
-                byte cmf = (byte)(beHeader >> 8);
-                return (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (beHeader % 31) == 0;
+                if (data == null || data.Length < 6)
+                    return false;
+                byte cmf = data[0];
+                byte flg = data[1];
+                // Valid RFC 1950 deflate header (CM=8, CINFO<=7, FCHECK mod 31 == 0)
+                return (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (((cmf << 8) | flg) % 31) == 0;
+            }
+
+            private static bool TryInflateZlib(byte[] compressed, out byte[] inflated)
+            {
+                try
+                {
+                    using (var src = new MemoryStream(compressed))
+                    using (var zs = new ZLibStream(src, CompressionMode.Decompress))
+                    using (var dst = new MemoryStream())
+                    {
+                        zs.CopyTo(dst);
+                        inflated = dst.ToArray();
+                        return inflated.Length > 0;
+                    }
+                }
+                catch
+                {
+                    inflated = null;
+                    return false;
+                }
             }
         }
     }

@@ -45,7 +45,7 @@ namespace RocksmithToTabLib
         public void ExportScore(Score score, Stream stream)
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            using (var writer = new BinaryWriter(stream, Encoding.GetEncoding(1252)))
+            using (var writer = new BinaryWriter(stream, Encoding.GetEncoding(1252), leaveOpen: true))
             {
                 ExportScore(score, writer);
             }
