@@ -348,7 +348,7 @@ namespace RocksmithToTabLib
                             ushort num2 = reader.ReadUInt16();
                             reader.BaseStream.Position -= 2;
                             byte[] array = reader.ReadBytes((int)zLengths[num]);
-                            if (num2 == 30938)
+                            if (IsZlibHeader(num2))
                             {
                                 ZOutputStream zOutputStream = new ZOutputStream(output);
                                 zOutputStream.Write(array, 0, array.Length);
@@ -367,6 +367,12 @@ namespace RocksmithToTabLib
                 output.Seek(0, SeekOrigin.Begin);
 
                 return output;
+            }
+
+            private static bool IsZlibHeader(ushort beHeader)
+            {
+                byte cmf = (byte)(beHeader >> 8);
+                return (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (beHeader % 31) == 0;
             }
         }
     }

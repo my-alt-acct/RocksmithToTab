@@ -1152,9 +1152,18 @@ namespace RocksmithToolkitLib.Sng2014HSL
             Chords = new ChordSection(); Chords.read(r);
             ChordNotes = new ChordNotesSection(); ChordNotes.read(r);
             Vocals = new VocalSection(); Vocals.read(r);
-            SymbolsHeader = new SymbolsHeaderSection(); SymbolsHeader.read(r);
-            SymbolsTexture = new SymbolsTextureSection(); SymbolsTexture.read(r);
-            SymbolsDefinition = new SymbolDefinitionSection(); SymbolsDefinition.read(r);
+            if (Vocals.Count > 0)
+            {
+                SymbolsHeader = new SymbolsHeaderSection(); SymbolsHeader.read(r);
+                SymbolsTexture = new SymbolsTextureSection(); SymbolsTexture.read(r);
+                SymbolsDefinition = new SymbolDefinitionSection(); SymbolsDefinition.read(r);
+            }
+            else
+            {
+                SymbolsHeader = new SymbolsHeaderSection { SymbolsHeader = new SymbolsHeader[0] };
+                SymbolsTexture = new SymbolsTextureSection { SymbolsTextures = new SymbolsTexture[0] };
+                SymbolsDefinition = new SymbolDefinitionSection { SymbolDefinitions = new SymbolDefinition[0] };
+            }
             PhraseIterations = new PhraseIterationSection(); PhraseIterations.read(r);
             PhraseExtraInfo = new PhraseExtraInfoByLevelSection(); PhraseExtraInfo.read(r);
             NLD = new NLinkedDifficultySection(); NLD.read(r);

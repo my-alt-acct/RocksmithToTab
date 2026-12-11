@@ -45,15 +45,25 @@ namespace RocksmithToTabLib
                 }
 
                 reader.ReadUInt32();
-                ushort marker = reader.ReadUInt16();
+                int b0 = decrypted.ReadByte();
+                int b1 = decrypted.ReadByte();
                 decrypted.Position -= 2;
 
-                // 0x78DA / 0xDA78 are zlib stream markers in LE/BE views.
-                if (marker == 0x78DA || marker == 0xDA78)
+                // Accept all valid RFC 1950 zlib headers (0x7801, 0x785E, 0x789C, 0x78DA, etc.)
+                if (b0 >= 0 && b1 >= 0 && IsZlibHeader((byte)b0, (byte)b1))
                 {
                     Unzip(decrypted, output, false);
                 }
+                else
+                {
+                    decrypted.CopyTo(output);
+                }
             }
+        }
+
+        internal static bool IsZlibHeader(byte cmf, byte flg)
+        {
+            return (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (((cmf << 8) | flg) % 31) == 0;
         }
 
         private static byte[] GetKey(Platform platform)
