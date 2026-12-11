@@ -23,7 +23,16 @@ Important:
 - Some source files in `RocksmithToolkitLib/Toolkit/` originate from or are derived from this upstream project.
 - If you redistribute this repository (source or binaries), you should verify permission and licensing status for those portions with the upstream rights holders.
 
-## 3) NuGet Dependencies
+## 3) hcs64/ww2ogg
+
+- Upstream: https://github.com/hcs64/ww2ogg
+- License: BSD-3-Clause
+- Copyright (c) 2002, Xiph.org Foundation
+- Copyright (c) 2009-2016, Adam Gashlin
+
+`RocksmithToTabLib/Audio/WemToOggConverter.cs` is a C# port of the Wwise RIFF/RIFX Vorbis to Ogg Vorbis conversion logic from `ww2ogg`, and `RocksmithToTabLib/Resources/packed_codebooks*.bin` are the codebook tables distributed with `ww2ogg` under the BSD-3-Clause license.
+
+## 4) NuGet Dependencies
 
 This repository also uses third-party NuGet packages (for example `JonSkeet.MiscUtil`, `Newtonsoft.Json`, `zlib.net`, `Avalonia`, `CommandLineParser`).
 

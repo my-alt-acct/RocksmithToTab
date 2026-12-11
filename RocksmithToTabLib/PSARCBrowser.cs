@@ -11,6 +11,7 @@ using RocksmithToolkitLib.XML;
 using RocksmithToolkitLib.DLCPackage;
 using RocksmithToolkitLib.Sng2014HSL;
 using RocksmithToolkitLib.DLCPackage.Manifest2014;
+using RocksmithToTabLib.Audio;
 using MiscUtil.IO;
 
 namespace RocksmithToTabLib
@@ -250,6 +251,15 @@ namespace RocksmithToTabLib
             }
 
             return info;
+        }
+
+        /// <summary>
+        /// Extracts and decodes the song's Wwise .wem audio from this PSARC archive as Ogg Vorbis
+        /// ready to embed in Guitar Pro 8 (.gp). Returns null if audio is unavailable.
+        /// </summary>
+        public BackingAudioTrack GetBackingAudio(string songIdentifier, double songOffsetSeconds, bool isSingleSongArchive)
+        {
+            return PsarcAudioExtractor.ExtractBackingAudio(archive.Entries, songIdentifier, songOffsetSeconds, isSingleSongArchive);
         }
     }
 

@@ -24,4 +24,9 @@
     <ProjectReference Include="..\RocksmithToolkitLib\RocksmithToolkitLib.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\packed_codebooks_aoTuV_603.bin" />
+    <EmbeddedResource Include="Resources\packed_codebooks.bin" />
+  </ItemGroup>
+
 </Project>
