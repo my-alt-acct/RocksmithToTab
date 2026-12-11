@@ -53,6 +53,12 @@ namespace RocksmithToTabLib
         /// </summary>
         public static Track ConvertArrangement(Song2014 arrangement, string identifier, int difficultyLevel = int.MaxValue)
         {
+            return ConvertArrangement(arrangement, identifier, difficultyLevel, ConversionOptions.Default);
+        }
+
+        public static Track ConvertArrangement(Song2014 arrangement, string identifier, int difficultyLevel, ConversionOptions options)
+        {
+            options ??= ConversionOptions.Default;
             var track = new Track();
 
             track.Identifier = identifier;
@@ -98,6 +104,8 @@ namespace RocksmithToTabLib
 
             // gather measures
             track.Bars = GetBars(arrangement);
+            if (options.SmoothTempo)
+                SmoothBarTempos(track.Bars, options.TempoChangeThresholdBpm);
 
             // gather notes
             int numStrings;
@@ -109,12 +117,20 @@ namespace RocksmithToTabLib
                 numStrings = Math.Max(numStrings, 4);
             track.NumStrings = numStrings;
 
+            // infer missing left-hand fingerings from Rocksmith hand-position anchors
+            if (options.InferFingeringFromAnchors)
+                PopulateFingeringFromAnchors(arrangement, track.Bars, difficultyLevel);
+
             // add section headings to relevant notes
             AddSectionNames(arrangement, track.Bars);
 
+            // insert explicit rests after sustained notes that end well before the next onset
+            if (options.PreserveRests)
+                InsertExplicitSustainRests(track.Bars, options.MinRestGapBeats);
+
             // figure out note durations and clean up potentially overlapping notes
             CalculateNoteDurations(track.Bars);
-            HandleSustainsAndSilence(track.Bars);
+            HandleSustainsAndSilence(track.Bars, options);
 
             // take care of some after-processing for certain techniques
             SplitImplicitSlides(track.Bars);
@@ -486,10 +502,154 @@ namespace RocksmithToTabLib
         }
 
 
-        static void HandleSustainsAndSilence(List<Bar> bars)
+        static void SmoothBarTempos(List<Bar> bars, int thresholdBpm)
         {
-            // Wo go through all bars and extend sustained notes or chords at the end of
-            // a bar.
+            if (bars == null || bars.Count <= 1 || thresholdBpm <= 0)
+                return;
+
+            int activeBpm = bars[0].BeatsPerMinute;
+            for (int i = 1; i < bars.Count; ++i)
+            {
+                int rawBpm = bars[i].BeatsPerMinute;
+                int delta = Math.Abs(rawBpm - activeBpm);
+
+                if (delta < thresholdBpm)
+                {
+                    bars[i].BeatsPerMinute = activeBpm;
+                }
+                else
+                {
+                    bool isIsolatedGlitch = (i + 1 < bars.Count)
+                        && Math.Abs(bars[i + 1].BeatsPerMinute - activeBpm) < thresholdBpm
+                        && delta < thresholdBpm * 2;
+
+                    if (isIsolatedGlitch)
+                    {
+                        bars[i].BeatsPerMinute = activeBpm;
+                    }
+                    else
+                    {
+                        activeBpm = rawBpm;
+                    }
+                }
+            }
+        }
+
+        static void PopulateFingeringFromAnchors(Song2014 arrangement, List<Bar> bars, int difficultyLevel)
+        {
+            if (arrangement.PhraseIterations == null || arrangement.Phrases == null || arrangement.Levels == null)
+                return;
+
+            var anchors = new List<SongAnchor2014>();
+            for (int pit = 0; pit < arrangement.PhraseIterations.Length; ++pit)
+            {
+                var phraseIteration = arrangement.PhraseIterations[pit];
+                if (phraseIteration.PhraseId < 0 || phraseIteration.PhraseId >= arrangement.Phrases.Length)
+                    continue;
+                var phrase = arrangement.Phrases[phraseIteration.PhraseId];
+                int difficulty = Math.Min(difficultyLevel, phrase.MaxDifficulty);
+                var level = arrangement.Levels.FirstOrDefault(x => x.Difficulty == difficulty);
+                if (level?.Anchors == null)
+                    continue;
+
+                float startTime = phraseIteration.Time;
+                float endTime = (pit < arrangement.PhraseIterations.Length - 1)
+                    ? arrangement.PhraseIterations[pit + 1].Time
+                    : float.MaxValue;
+
+                foreach (var anchor in level.Anchors)
+                {
+                    if (anchor.Time >= startTime && anchor.Time < endTime)
+                        anchors.Add(anchor);
+                }
+            }
+
+            if (anchors.Count == 0)
+                return;
+
+            anchors.Sort((a, b) => a.Time.CompareTo(b.Time));
+            int anchorIdx = 0;
+
+            foreach (var bar in bars)
+            {
+                foreach (var chord in bar.Chords)
+                {
+                    if (chord.Notes.Count == 0)
+                        continue;
+
+                    while (anchorIdx + 1 < anchors.Count && anchors[anchorIdx + 1].Time <= chord.Start + 0.01f)
+                    {
+                        anchorIdx++;
+                    }
+
+                    var active = anchors[anchorIdx];
+                    if (active.Time > chord.Start + 0.01f)
+                        continue;
+
+                    int baseFret = Math.Max(1, active.Fret - arrangement.Capo);
+                    int width = Math.Max(4, (int)Math.Round(active.Width));
+
+                    foreach (var note in chord.Notes.Values)
+                    {
+                        if (note.LeftFingering >= 0 || note.Fret <= 0)
+                            continue;
+
+                        int offset = note.Fret - baseFret;
+                        if (offset >= 0 && offset < width)
+                        {
+                            note.LeftFingering = Math.Clamp(1 + offset, 1, 4);
+                        }
+                    }
+                }
+            }
+        }
+
+        static void InsertExplicitSustainRests(List<Bar> bars, float minRestGapBeats)
+        {
+            if (minRestGapBeats <= 0f)
+                return;
+
+            foreach (var bar in bars)
+            {
+                if (bar.Chords.Count == 0 || bar.TimeNominator <= 0)
+                    continue;
+
+                float avgBeatSeconds = (bar.End - bar.Start) / bar.TimeNominator;
+                float minGapSeconds = avgBeatSeconds * minRestGapBeats;
+                if (minGapSeconds <= 0f)
+                    continue;
+
+                for (int i = 0; i < bar.Chords.Count; ++i)
+                {
+                    var chord = bar.Chords[i];
+                    if (chord.Notes.Count == 0)
+                        continue;
+
+                    float maxSustain = 0f;
+                    foreach (var n in chord.Notes.Values)
+                    {
+                        if (n.Sustain > maxSustain)
+                            maxSustain = n.Sustain;
+                    }
+                    if (maxSustain <= 0f)
+                        continue;
+
+                    float sustainEnd = chord.Start + maxSustain;
+                    float nextStart = (i + 1 < bar.Chords.Count) ? bar.Chords[i + 1].Start : bar.End;
+                    if (sustainEnd < nextStart && (nextStart - sustainEnd) >= minGapSeconds)
+                    {
+                        bar.Chords.Insert(i + 1, new Chord { Start = sustainEnd });
+                        ++i;
+                    }
+                }
+            }
+        }
+
+        static void HandleSustainsAndSilence(List<Bar> bars, ConversionOptions options)
+        {
+            // Go through all bars and extend sustained notes or chords at the end of
+            // a bar. When PreserveRests is enabled, only notes with explicit sustain
+            // carry across barlines; unsustained notes leave silent bar starts as rests.
             Chord lastChord = null;
             var sustainedNotes = new Dictionary<int, Note>();
             for (int b = 0; b < bars.Count; ++b)
@@ -498,9 +658,8 @@ namespace RocksmithToTabLib
 
                 Chord nextChord = (bar.Chords.Last().Notes.Count != 0) ? bar.Chords.Last() : null;
 
-                // if the first chord of the bar is empty (silent), we will extend the last
-                // chord of the previous bar (if applicable)
-                if (bar.Chords.First().Notes.Count == 0 && sustainedNotes.Count == 0 && lastChord != null)
+                // Legacy mode only: extend an unsustained previous bar's chord into a silent bar start
+                if (!options.PreserveRests && bar.Chords.First().Notes.Count == 0 && sustainedNotes.Count == 0 && lastChord != null)
                 {
                     // extend the chord from the previous bar into the silence
                     var newChord = SplitChord(lastChord, bar.Start);

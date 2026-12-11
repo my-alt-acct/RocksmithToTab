@@ -1,8 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace RocksmithToTabLib
 {
@@ -12,217 +10,336 @@ namespace RocksmithToTabLib
         public int NoteIndex;
     }
 
-
     public class RhythmDetector
     {
+        public static readonly int[] PrintableDurations = new int[]
+        {
+            2, 3, 4, 6, 8, 9, 12, 16, 18, 24, 32, 36, 48, 72, 96, 144, 192
+        };
+
+        private static readonly HashSet<int> PrintableSet = new HashSet<int>(PrintableDurations);
+
         public static List<RhythmValue> GetRhythm(List<float> noteDurations, int measureDuration, int beatDuration)
         {
+            if (noteDurations == null || noteDurations.Count == 0)
+            {
+                return new List<RhythmValue>();
+            }
+
+            if (noteDurations.Count == 1)
+            {
+                var single = new List<RhythmValue>
+                {
+                    new RhythmValue { Duration = measureDuration, NoteIndex = 0 }
+                };
+                SplitDurations(single, measureDuration, beatDuration);
+                return single;
+            }
+
             float sum = noteDurations.Sum();
+            if (sum <= 0f)
+            {
+                var fallback = new List<RhythmValue>
+                {
+                    new RhythmValue { Duration = measureDuration, NoteIndex = 0 }
+                };
+                SplitDurations(fallback, measureDuration, beatDuration);
+                return fallback;
+            }
+
             float scaling = measureDuration / sum;
-            var noteEnds = new List<float>();
-            float total = 0;
+            var rawEnds = new float[noteDurations.Count];
+            float total = 0f;
             for (int i = 0; i < noteDurations.Count; ++i)
             {
-                noteDurations[i] *= scaling;
-                total += noteDurations[i];
-                noteEnds.Add(total);
+                total += noteDurations[i] * scaling;
+                rawEnds[i] = total;
             }
+            rawEnds[rawEnds.Length - 1] = measureDuration;
 
-            MatchRhythm(noteEnds, 0, noteEnds.Count, 0, measureDuration, beatDuration);
+            var snappedEnds = QuantizeByBeats(rawEnds, measureDuration, beatDuration);
 
-            // determine final note values
-            var ret = new List<RhythmValue>();
-            float offset = 0;
-            foreach (var end in noteEnds)
+            // Convert quantized boundaries into integer RhythmValues
+            var ret = new List<RhythmValue>(snappedEnds.Length);
+            int offset = 0;
+            for (int i = 0; i < snappedEnds.Length; ++i)
             {
-                var rhythm = new RhythmValue()
+                int end = snappedEnds[i];
+                if (end < offset)
+                    end = offset;
+                if (end > measureDuration)
+                    end = measureDuration;
+
+                int dur = end - offset;
+                // Avoid tiny 1-tick artifacts by merging into previous or next note
+                if (dur == 1 && i < snappedEnds.Length - 1)
                 {
-                    Duration = (int)Math.Round(end - offset),
-                    NoteIndex = ret.Count
-                };
+                    dur = 0;
+                    end = offset;
+                }
+
+                ret.Add(new RhythmValue
+                {
+                    Duration = dur,
+                    NoteIndex = i
+                });
                 offset = end;
-                ret.Add(rhythm);
             }
+
+            // Ensure total equals measureDuration
+            int totalAssigned = ret.Sum(r => r.Duration);
+            if (totalAssigned != measureDuration && ret.Count > 0)
+            {
+                int diff = measureDuration - totalAssigned;
+                for (int i = ret.Count - 1; i >= 0; --i)
+                {
+                    if (ret[i].Duration + diff >= 2 || (ret[i].Duration == 0 && diff >= 2))
+                    {
+                        ret[i].Duration += diff;
+                        break;
+                    }
+                }
+            }
+
             SplitDurations(ret, measureDuration, beatDuration);
             return ret;
         }
 
-
-        static void MatchRhythm(List<float> noteEnds, int start, int end, float offset, float length, int beatDuration)
+        /// <summary>
+        /// Beat-coherent grid quantizer. Evaluates straight binary grids (8th, 16th, 32nd)
+        /// against triplet grids (8thT, 16thT) per beat so humanized straight passages stay
+        /// strictly straight while true triplet beats snap cleanly to triplets.
+        /// </summary>
+        private static int[] QuantizeByBeats(float[] rawEnds, int measureDuration, int beatDuration)
         {
-            //Console.WriteLine("MatchRhythm(start: {0}, end: {1}, offset: {2}, length: {3}, beatDuration: {4})", start, end, offset, length, beatDuration);
-            //foreach (var ends in noteEnds)
-            //    Console.Write("  {0:F2}", ends);
-            //Console.WriteLine();
-            // recursion condition: end if only one note is left in the current interval
-            if (end - start <= 1)
-                return;
+            int count = rawEnds.Length;
+            var snapped = new int[count];
+            snapped[count - 1] = measureDuration;
 
-            if (length <= 3)
+            if (beatDuration <= 0)
+                beatDuration = 48;
+
+            int numBeats = Math.Max(1, (measureDuration + beatDuration - 1) / beatDuration);
+
+            // Candidate subdivisions relative to beatDuration with complexity penalties.
+            // Straight subdivisions are favored over triplets unless triplets fit significantly better.
+            var candidates = BuildGridCandidates(beatDuration);
+
+            // Group interior boundaries (indices 0 .. count-2) by their enclosing beat
+            var beatIndices = new List<int>[numBeats];
+            for (int b = 0; b < numBeats; ++b)
+                beatIndices[b] = new List<int>();
+
+            for (int i = 0; i < count - 1; ++i)
             {
-                // we can't divide this part any further, so all notes here need to be merged
-                // i.e. all but the last note are set to a length of 0
-                for (int i = start; i < end-1; ++i)
+                float pos = Math.Clamp(rawEnds[i], 0f, measureDuration);
+                int b = Math.Clamp((int)(pos / beatDuration), 0, numBeats - 1);
+                beatIndices[b].Add(i);
+            }
+
+            for (int b = 0; b < numBeats; ++b)
+            {
+                var indices = beatIndices[b];
+                if (indices.Count == 0)
+                    continue;
+
+                int bStart = b * beatDuration;
+                int bEnd = Math.Min(measureDuration, (b + 1) * beatDuration);
+
+                GridCandidate bestGrid = candidates[0];
+                double bestCost = double.MaxValue;
+
+                foreach (var grid in candidates)
                 {
-                    noteEnds[i] = offset;
+                    double cost = grid.Penalty;
+                    int prevSnapped = int.MinValue;
+                    float prevRaw = float.MinValue;
+
+                    foreach (int idx in indices)
+                    {
+                        float x = rawEnds[idx];
+                        int s = SnapToGrid(x, bStart, bEnd, grid.Step);
+                        cost += Math.Abs(x - s);
+
+                        // Penalize collapsing two genuinely distinct notes (>= 3 ticks apart) onto the same grid point
+                        if (prevSnapped != int.MinValue && s == prevSnapped && (x - prevRaw) >= 3.0f)
+                        {
+                            cost += 20.0;
+                        }
+
+                        // Also penalize collapsing the first note in a beat to bStart when it's not simultaneous with prev boundary
+                        if (s == bStart && idx > 0 && (x - rawEnds[idx - 1]) >= 3.0f && rawEnds[idx - 1] >= bStart - 1.5f)
+                        {
+                            cost += 12.0;
+                        }
+
+                        // Penalize collapsing onto bEnd if the next note starts right at bEnd and raw gap is real
+                        if (s == bEnd && idx < count - 1 && (rawEnds[idx + 1] - x) >= 3.0f && rawEnds[idx + 1] <= bEnd + 1.5f)
+                        {
+                            cost += 12.0;
+                        }
+
+                        prevSnapped = s;
+                        prevRaw = x;
+                    }
+
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestGrid = grid;
+                    }
                 }
-                return;
-            }
 
-            int tripletBeat = beatDuration * 2 / 3;
-
-            // we will now go through the note list and compare the end of each note with 
-            // any multiple of the beat duration or the corresponding triplet. the closest
-            // match will be taken, the note durations will be shifted accordingly, and then
-            // the algorithm recurses left and right of the match.
-            // the rationale behind the algorithm is as follows: even though every single note
-            // will probably be slightly off in its length, in summary there is a good chance
-            // to recognize the passing of e.g. two beats. So once we find that, we can look
-            // deeper to approximately construct a fitting rhythm to the given note durations.
-            const float PRECISION = 1.0f;
-            int minMatchPos = start;
-            float minMatchEnd = offset;
-            float minMatchDiff = length+1;
-
-            for (int i = start; i < end-1; ++i)
-            {
-                // try even rhythm
-                float mult = (float)Math.Round(noteEnds[i] / beatDuration);
-                float diff = Math.Abs(mult * beatDuration - noteEnds[i]);
-                if (diff < minMatchDiff && mult * beatDuration >= offset && mult * beatDuration <= offset + length)
+                foreach (int idx in indices)
                 {
-                    minMatchPos = i;
-                    minMatchEnd = mult * beatDuration;
-                    minMatchDiff = diff;
+                    snapped[idx] = SnapToGrid(rawEnds[idx], bStart, bEnd, bestGrid.Step);
                 }
-
-                // try the triplet variant
-                mult = (float)Math.Round(noteEnds[i] / tripletBeat);
-                diff = Math.Abs(mult * tripletBeat - noteEnds[i]);
-                if (diff < minMatchDiff && mult * tripletBeat >= offset && mult * tripletBeat <= offset + length)
-                {
-                    minMatchPos = i;
-                    minMatchEnd = mult * tripletBeat;
-                    minMatchDiff = diff;
-                }                
             }
 
-            if (minMatchDiff < PRECISION || beatDuration <= 3)
+            // Enforce monotonic order
+            for (int i = 1; i < count; ++i)
             {
-                // take the closest match and correct it to the determined value,
-                // then rescale the other note ends accordingly and recurse
-                //float originalLeftLength = noteEnds[minMatchPos] - offset;
-                float correctedLeftLength = minMatchEnd - offset;
-                //float originalRightLength = length - noteEnds[minMatchPos] + offset;
-                float correctedRightLength = length - minMatchEnd + offset;
-                //float leftScaling = correctedLeftLength / originalLeftLength;
-                //float rightScaling = correctedRightLength / originalRightLength;
-                //if (originalLeftLength == 0 || originalRightLength == 0)
-                //    Console.WriteLine("  !!Warning: left or right length is 0.");
-                //Console.WriteLine("Corrected note {0} to length {1}", minMatchPos, minMatchEnd);
-                //for (int i = start; i < minMatchPos; ++i)
-                //{
-                //    // rescale left side
-                //    noteEnds[i] = offset + (noteEnds[i] - offset) * leftScaling;
-                //}
-                //for (int i = minMatchPos + 1; i < end-1; ++i)
-                //{
-                //    // rescale right side
-                //    noteEnds[i] = minMatchEnd + (noteEnds[i] - noteEnds[minMatchPos]) * rightScaling;
-                //}
-                noteEnds[minMatchPos] = minMatchEnd;
-                // recurse left
-                MatchRhythm(noteEnds, start, minMatchPos + 1, offset, correctedLeftLength, beatDuration);
-                // recurse right
-                MatchRhythm(noteEnds, minMatchPos + 1, end, minMatchEnd, correctedRightLength, beatDuration);
+                if (snapped[i] < snapped[i - 1])
+                    snapped[i] = snapped[i - 1];
             }
-            else
+            snapped[count - 1] = measureDuration;
+
+            return snapped;
+        }
+
+        private readonly struct GridCandidate
+        {
+            public readonly int Step;
+            public readonly double Penalty;
+
+            public GridCandidate(int step, double penalty)
             {
-                // no luck, try matching to a smaller beat value
-                MatchRhythm(noteEnds, start, end, offset, length, beatDuration / 2);
+                Step = step;
+                Penalty = penalty;
             }
         }
 
+        private static List<GridCandidate> BuildGridCandidates(int beatDuration)
+        {
+            var list = new List<GridCandidate>();
 
-        public static readonly int[] PrintableDurations = new int[] {2, 3, 4, 6, 8, 9, 12, 16, 18, 24, 32, 36, 48, 72, 96, 144, 192 };
+            // Quarter-note beat = 48 ticks; eighth-note beat = 24 ticks.
+            void AddIfValid(int step, double penalty)
+            {
+                if (step >= 2 && beatDuration % step == 0 && !list.Any(g => g.Step == step))
+                    list.Add(new GridCandidate(step, penalty));
+            }
 
+            AddIfValid(beatDuration, 0.0);         // Beat boundary only (quarter / eighth)
+            AddIfValid(beatDuration / 2, 0.5);     // Straight 8ths (24) or 16ths (12)
+            AddIfValid(beatDuration / 4, 1.8);     // Straight 16ths (12) or 32nds (6)
+            AddIfValid(beatDuration / 3, 3.6);     // Triplet 8ths (16) or 16thT (8)
+            AddIfValid(beatDuration / 8, 5.2);     // Straight 32nds (6) or 64ths (3)
+            AddIfValid(beatDuration / 6, 6.8);     // Triplet 16ths (8) or 32ndT (4)
+            AddIfValid(3, 9.5);                    // 64th notes
+            AddIfValid(2, 11.5);                   // 64th triplets
+
+            return list;
+        }
+
+        private static int SnapToGrid(float pos, int bStart, int bEnd, int step)
+        {
+            float rel = pos - bStart;
+            int k = (int)Math.Round(rel / step);
+            int snapped = bStart + k * step;
+            if (snapped < bStart) snapped = bStart;
+            if (snapped > bEnd) snapped = bEnd;
+            return snapped;
+        }
 
         static void SplitDurations(List<RhythmValue> durations, int measureDuration, int beatLength)
         {
-            // This function takes care of note values that cannot (or should not) be represented
-            // by a single note, and it also tries to split up the rhythm in a more or less 
-            // readable way. This means e.g. that triplet notes should not stand alone.
-            // (Although the algorithm may not be perfect in prevent single triplets.)
             int curPos = 0;
             for (int i = 0; i < durations.Count; ++i)
             {
                 if (durations[i].Duration <= 1)
+                {
+                    if (durations[i].Duration == 1)
+                    {
+                        // Absorb stray 1-tick remainder into neighbor if possible
+                        if (i > 0 && PrintableSet.Contains(durations[i - 1].Duration + 1))
+                        {
+                            durations[i - 1].Duration += 1;
+                            durations[i].Duration = 0;
+                        }
+                        else if (i + 1 < durations.Count)
+                        {
+                            durations[i + 1].Duration += 1;
+                            durations[i].Duration = 0;
+                        }
+                    }
                     continue;
+                }
 
-                if (PrintableDurations.Contains(durations[i].Duration))
+                if (PrintableSet.Contains(durations[i].Duration))
                 {
                     curPos += durations[i].Duration;
                     continue;
                 }
 
-                //Console.WriteLine("  At pos {0}, trying to split duration {1}...", curPos, durations[i].Duration);
-
                 bool done = false;
-
-                int curBeat = beatLength;
                 int noteEnd = curPos + durations[i].Duration;
-                int n = 2;
-                int d = 3;
 
-                while (!done && curBeat >= 2)
+                // First preference: split cleanly on an interior beat boundary if both halves are valid or splittable
+                if (beatLength > 0)
                 {
-                    int maxMult = noteEnd / curBeat;
-                    for (int j = maxMult; j >= 1; --j)
+                    int firstBeatAfter = ((curPos / beatLength) + 1) * beatLength;
+                    for (int splitAt = firstBeatAfter; splitAt < noteEnd; splitAt += beatLength)
                     {
-                        int remaining = noteEnd - j * curBeat;
-                        if (remaining < 2 && remaining != 0)
-                            break;
-                        int duration = durations[i].Duration - remaining;
-                        if (PrintableDurations.Contains(duration))
+                        int firstPart = splitAt - curPos;
+                        int remainder = noteEnd - splitAt;
+                        if (PrintableSet.Contains(firstPart) && remainder >= 2)
                         {
-                            durations[i].Duration = duration;
-                            if (remaining != 0)
+                            durations[i].Duration = firstPart;
+                            durations.Insert(i + 1, new RhythmValue
                             {
-                                durations.Insert(i + 1, new RhythmValue()
-                                {
-                                    Duration = remaining,
-                                    NoteIndex = durations[i].NoteIndex
-                                });
-                            }
+                                Duration = remainder,
+                                NoteIndex = durations[i].NoteIndex
+                            });
                             done = true;
                             break;
                         }
                     }
+                }
 
-                    // try next smaller even / triplet beat
-                    curBeat = curBeat * n / d;
-                    if (n == 2)
+                // Second preference: largest printable duration that leaves a valid remainder
+                if (!done)
+                {
+                    for (int p = PrintableDurations.Length - 1; p >= 0; --p)
                     {
-                        n = 3;
-                        d = 4;
-                    }
-                    else
-                    {
-                        n = 2;
-                        d = 3;
+                        int candidate = PrintableDurations[p];
+                        if (candidate >= durations[i].Duration)
+                            continue;
+                        int remaining = durations[i].Duration - candidate;
+                        if (remaining >= 2)
+                        {
+                            durations[i].Duration = candidate;
+                            durations.Insert(i + 1, new RhythmValue
+                            {
+                                Duration = remaining,
+                                NoteIndex = durations[i].NoteIndex
+                            });
+                            done = true;
+                            break;
+                        }
                     }
                 }
 
-                if (!PrintableDurations.Contains(durations[i].Duration))
+                if (!done || !PrintableSet.Contains(durations[i].Duration))
                 {
-                    Console.WriteLine("  Warning: Failed to split note duration {0} properly, splitting in half...", durations[i].Duration);
-                    var newNote = new RhythmValue()
+                    int half = durations[i].Duration / 2;
+                    int other = durations[i].Duration - half;
+                    durations[i].Duration = half;
+                    durations.Insert(i + 1, new RhythmValue
                     {
-                        Duration = durations[i].Duration / 2,
+                        Duration = other,
                         NoteIndex = durations[i].NoteIndex
-                    };
-                    durations[i].Duration -= newNote.Duration;
-                    durations.Insert(i + 1, newNote);
+                    });
                     --i;
                 }
                 else
@@ -231,6 +348,5 @@ namespace RocksmithToTabLib
                 }
             }
         }
-
     }
 }
