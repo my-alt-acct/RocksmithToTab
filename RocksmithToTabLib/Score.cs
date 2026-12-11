@@ -98,6 +98,8 @@ namespace RocksmithToTabLib
         public Dictionary<int, ChordTemplate> ChordTemplates { get; set; }
 
         public Single AverageBeatsPerMinute { get; set; }
+        public Single Offset { get; set; }
+        public Single SongLength { get; set; }
     }
 
 

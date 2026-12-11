@@ -114,7 +114,7 @@ namespace RocksmithToTab
         static List<string> ScanDirectory(string path, bool recursive)
         {
             SearchOption so = (recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
-            var inputFiles = Directory.EnumerateFiles(path, "*.psarc", SearchOption.AllDirectories).ToList();
+            var inputFiles = Directory.EnumerateFiles(path, "*.psarc", so).ToList();
 
             // next, we need to filter for duplicates. Rocksmith dlcs usually feature two file versions,
             // one for Mac with _m ending and one for PC with _p ending. We only need to convert either one,
@@ -175,8 +175,8 @@ namespace RocksmithToTab
             int filesWritten = 0;
             try
             {
-                var browser = new PsarcBrowser(psarcFile);
-
+                using (var browser = new PsarcBrowser(psarcFile))
+                {
                 var songList = browser.GetSongList();
                 var toolkitInfo = browser.GetToolkitInfo();
 
@@ -267,6 +267,7 @@ namespace RocksmithToTab
                     }
                 }
                 Console.WriteLine();
+                }
             }
             catch (IOException e)
             {

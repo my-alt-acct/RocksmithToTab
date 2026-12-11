@@ -19,9 +19,13 @@ namespace RocksmithToTabLib
     /// Reads in a Rocksmith PSARC archive and collects information on the
     /// contained tracks. Can extract specific tracks for processing.
     /// </summary>
-    public class PsarcBrowser
+    public class PsarcBrowser : IDisposable
     {
         private PSARC archive;
+        private Stream archiveStream;
+        private bool disposed;
+
+        public IReadOnlyList<Entry> Entries => archive.Entries;
 
         /// <summary>
         /// Create a new PsarcBrowser from a specified archive file.
@@ -30,8 +34,27 @@ namespace RocksmithToTabLib
         public PsarcBrowser(string fileName)
         {
             archive = new PSARC();
-            var stream = File.OpenRead(fileName);
-            archive.Read(stream);
+            archiveStream = File.OpenRead(fileName);
+            try
+            {
+                archive.Read(archiveStream);
+            }
+            catch
+            {
+                archiveStream.Dispose();
+                archiveStream = null;
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            archive?.Dispose();
+            archiveStream?.Dispose();
+            archiveStream = null;
         }
 
 
@@ -56,6 +79,8 @@ namespace RocksmithToTabLib
                 // the entry's filename is identifier_arrangement.json
                 var fileName = Path.GetFileNameWithoutExtension(entry.Name);
                 var splitPoint = fileName.LastIndexOf('_');
+                if (splitPoint <= 0 || splitPoint >= fileName.Length - 1)
+                    continue;
                 var identifier = fileName.Substring(0, splitPoint);
                 var arrangement = fileName.Substring(splitPoint + 1);
 
@@ -71,29 +96,34 @@ namespace RocksmithToTabLib
                         try
                         {
                             JObject o = JObject.Parse(reader.ReadToEnd());
-                            var attributes = o["Entries"].First.Last["Attributes"];
+                            var attributes = o["Entries"]?.First?.Last?["Attributes"] ?? o["Entries"]?.First?.First?["Attributes"];
+                            if (attributes == null || attributes["SongName"] == null)
+                                continue;
 
                             currentSong = new SongInfo()
                             {
-                                Title = attributes["SongName"].ToString(),
-                                Artist = attributes["ArtistName"].ToString(),
-                                ArtistSort = attributes["ArtistNameSort"].ToString(),
-                                Album = attributes["AlbumName"].ToString(),
-                                Year = attributes["SongYear"].ToString(),
+                                Title = attributes["SongName"]?.ToString() ?? identifier,
+                                Artist = attributes["ArtistName"]?.ToString() ?? "Unknown Artist",
+                                ArtistSort = attributes["ArtistNameSort"]?.ToString() ?? attributes["ArtistName"]?.ToString() ?? "Unknown Artist",
+                                Album = attributes["AlbumName"]?.ToString() ?? string.Empty,
+                                Year = attributes["SongYear"]?.ToString() ?? string.Empty,
                                 Identifier = identifier,
                                 Arrangements = new List<string>()
                             };
                             songList.Add(currentSong);
                         }
-                        catch (NullReferenceException)
+                        catch (Exception)
                         {
-                            // It appears the vocal arrangements don't contain all the track
-                            // information. Just ignore this.
+                            // Skip malformed/non-instrument manifests (e.g. vocals or broken CDLC entries)
+                            continue;
                         }
                     }
                 }
 
-                currentSong.Arrangements.Add(arrangement);
+                if (currentSong != null && currentSong.Identifier == identifier)
+                {
+                    currentSong.Arrangements.Add(arrangement);
+                }
             }
 
             return songList;

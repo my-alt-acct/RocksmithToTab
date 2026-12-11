@@ -54,8 +54,8 @@ namespace RocksmithToTabLib
 
         void ExportTrack(Track track)
         {
-            hopo = new bool[] { false, false, false, false, false, false };
-            link = new bool[] { false, false, false, false, false, false };
+            hopo = new bool[Math.Max(6, track.NumStrings)];
+            link = new bool[Math.Max(6, track.NumStrings)];
 
             var gpTrack = new Gpif.Track();
             gpTrack.Id = gpif.Tracks.Count;
@@ -63,7 +63,7 @@ namespace RocksmithToTabLib
             gpTrack.ShortName = track.Name;
             gpTrack.Color = track.Color;
 
-            // export tuning
+            // export tuning (track.Tuning already stores instrument-accurate MIDI pitches)
             var tuningProp = new Gpif.Property();
             tuningProp.Name = "Tuning";
             tuningProp.Pitches = track.Tuning.ToList();
@@ -71,12 +71,6 @@ namespace RocksmithToTabLib
             {
                 // remove last few entries, as they are not used and confuse Guitar Pro
                 tuningProp.Pitches.RemoveRange(track.NumStrings, track.Tuning.Count() - track.NumStrings);
-            }
-            if (track.Instrument == Track.InstrumentType.Bass)
-            {
-                // need to tune down one octave
-                for (int i = 0; i < tuningProp.Pitches.Count; ++i)
-                    tuningProp.Pitches[i] -= 12;
             }
             gpTrack.Properties.Add(tuningProp);
             // add capo?
@@ -270,7 +264,7 @@ namespace RocksmithToTabLib
             }
             // there seem to be a few accidental ties set in the Rocksmith XMLs
             // so unset the tie status on any strings that weren't in the current chord.
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < link.Length; ++i)
             {
                 if (!chord.Notes.ContainsKey(i))
                     link[i] = false;

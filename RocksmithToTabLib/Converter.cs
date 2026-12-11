@@ -72,19 +72,22 @@ namespace RocksmithToTabLib
             }
 
             track.AverageBeatsPerMinute = arrangement.AverageTempo;
-            if (arrangement.Arrangement.ToLower() == "bass")
+            track.Offset = arrangement.Offset;
+            track.SongLength = arrangement.SongLength;
+            if (string.Equals(arrangement.Arrangement, "bass", StringComparison.OrdinalIgnoreCase) ||
+                (arrangement.ArrangementProperties != null && arrangement.ArrangementProperties.PathBass != 0))
                 track.Instrument = Track.InstrumentType.Bass;
             else
                 track.Instrument = Track.InstrumentType.Guitar;
             // todo: vocals
 
-            if (arrangement.ArrangementProperties.PathBass != 0)
+            if (arrangement.ArrangementProperties != null && arrangement.ArrangementProperties.PathBass != 0)
                 track.Path = Track.PathType.Bass;
-            else if (arrangement.ArrangementProperties.PathLead != 0)
+            else if (arrangement.ArrangementProperties != null && arrangement.ArrangementProperties.PathLead != 0)
                 track.Path = Track.PathType.Lead;
             else
                 track.Path = Track.PathType.Rhythm;
-            track.Bonus = arrangement.ArrangementProperties.BonusArr != 0;
+            track.Bonus = arrangement.ArrangementProperties != null && arrangement.ArrangementProperties.BonusArr != 0;
 
             // get tuning
             track.Tuning = GetTuning(arrangement);
@@ -127,10 +130,12 @@ namespace RocksmithToTabLib
             // Guitar Pro expects the tuning as Midi note values
             // In Rocksmith, the tuning is given as the difference in half steps
             // from standard tuning for each string, so we need to convert that.
-            bool isBass = arrangement.Title.ToLower() == "bass";
+            bool isBass = string.Equals(arrangement.Arrangement, "bass", StringComparison.OrdinalIgnoreCase) ||
+                (arrangement.ArrangementProperties != null && arrangement.ArrangementProperties.PathBass != 0);
             int[] tuning = new int[6];
+            var tuningArr = arrangement.Tuning != null ? arrangement.Tuning.ToArray() : new short[6];
             for (byte s = 0; s < tuning.Length; ++s)
-                tuning[s] = Sng2014FileWriter.GetMidiNote(arrangement.Tuning.ToArray(), s, 0, isBass, 0);
+                tuning[s] = Sng2014FileWriter.GetMidiNote(tuningArr, s, 0, isBass, 0);
             return tuning;
         }
 
@@ -138,6 +143,8 @@ namespace RocksmithToTabLib
         static Dictionary<int, ChordTemplate> GetChordTemplates(Song2014 arrangement)
         {
             var templates = new Dictionary<int, ChordTemplate>();
+            if (arrangement.ChordTemplates == null)
+                return templates;
 
             for (int i = 0; i < arrangement.ChordTemplates.Length; ++i)
             {
@@ -146,7 +153,7 @@ namespace RocksmithToTabLib
                 var template = new ChordTemplate()
                 {
                     ChordId = i,
-                    Name = rsTemplate.ChordName,
+                    Name = rsTemplate.ChordName ?? string.Empty,
                     Frets = new int[] { rsTemplate.Fret0, rsTemplate.Fret1, rsTemplate.Fret2,
                         rsTemplate.Fret3, rsTemplate.Fret4, rsTemplate.Fret5 },
                     Fingers = new int[] { rsTemplate.Finger0, rsTemplate.Finger1,
@@ -155,11 +162,12 @@ namespace RocksmithToTabLib
                 };
                 // correct for capo position. this is necessary since Rocksmith is weird when using
                 // a capo: the open string is indexed as 0, but any pressed fret is given as the
-                // absolute fret, not relative to the capo.
+                // absolute fret, not relative to the capo. Clamp at 0 so malformed CDLC templates
+                // with fret < capo never produce negative frets that break Guitar Pro 7/8 import.
                 for (int j = 0; j < 6; ++j)
                 {
                     if (template.Frets[j] > 0)
-                        template.Frets[j] -= arrangement.Capo;
+                        template.Frets[j] = Math.Max(0, template.Frets[j] - arrangement.Capo);
                 }
 
                 templates.Add(template.ChordId, template);
@@ -242,25 +250,40 @@ namespace RocksmithToTabLib
             // to extract all the right notes.
             int maxDifficulty = 0;
             IEnumerable<Chord> allNotes = new List<Chord>();
-            for (int pit = 0; pit < arrangement.PhraseIterations.Length; ++pit)
+            if (arrangement.PhraseIterations != null && arrangement.Phrases != null && arrangement.Levels != null)
             {
-                var phraseIteration = arrangement.PhraseIterations[pit];
-                var phrase = arrangement.Phrases[phraseIteration.PhraseId];
-                int difficulty = Math.Min(difficultyLevel, phrase.MaxDifficulty);
-                var level = arrangement.Levels.FirstOrDefault(x => x.Difficulty == difficulty);
-                maxDifficulty = Math.Max(difficulty, maxDifficulty);
-                float startTime = phraseIteration.Time;
-                float endTime = float.MaxValue;
-                if (pit < arrangement.PhraseIterations.Length - 1)
-                    endTime = arrangement.PhraseIterations[pit + 1].Time;
+                for (int pit = 0; pit < arrangement.PhraseIterations.Length; ++pit)
+                {
+                    var phraseIteration = arrangement.PhraseIterations[pit];
+                    if (phraseIteration.PhraseId < 0 || phraseIteration.PhraseId >= arrangement.Phrases.Length)
+                        continue;
+                    var phrase = arrangement.Phrases[phraseIteration.PhraseId];
+                    int difficulty = Math.Min(difficultyLevel, phrase.MaxDifficulty);
+                    var level = arrangement.Levels.FirstOrDefault(x => x.Difficulty == difficulty);
+                    if (level == null)
+                        continue;
+                    maxDifficulty = Math.Max(difficulty, maxDifficulty);
+                    float startTime = phraseIteration.Time;
+                    float endTime = float.MaxValue;
+                    if (pit < arrangement.PhraseIterations.Length - 1)
+                        endTime = arrangement.PhraseIterations[pit + 1].Time;
 
-                // gather single notes and chords inside this phrase iteration
-                var notes_temp = from n in level.Notes where n.Time >= startTime && n.Time < endTime
-                                 select n; //CreateChord(n, arrangement.Capo);
-                var notes = from n in notes_temp select CreateChord(n, arrangement.Capo);
-                var chords = from c in level.Chords where c.Time >= startTime && c.Time < endTime
-                             select CreateChord(c, chordTemplates, arrangement.Capo);
-                allNotes = allNotes.Concat(notes.Concat(chords));
+                    // gather single notes and chords inside this phrase iteration
+                    if (level.Notes != null)
+                    {
+                        var notes = from n in level.Notes
+                                    where n.Time >= startTime && n.Time < endTime
+                                    select CreateChord(n, arrangement.Capo);
+                        allNotes = allNotes.Concat(notes);
+                    }
+                    if (level.Chords != null)
+                    {
+                        var chords = from c in level.Chords
+                                     where c.Time >= startTime && c.Time < endTime
+                                     select CreateChord(c, chordTemplates, arrangement.Capo);
+                        allNotes = allNotes.Concat(chords);
+                    }
+                }
             }
 
             // figure out how many strings are used in the notes
@@ -357,6 +380,8 @@ namespace RocksmithToTabLib
                     kvp.Value.Muted = true;
                 if (rsChord.Accent != 0)
                     kvp.Value.Accent = true;
+                if (rsChord.LinkNext != 0)
+                    kvp.Value.LinkNext = true;
                 if (kvp.Value.Tremolo)
                     chord.Tremolo = true;
                 if (kvp.Value.Slapped)
@@ -425,9 +450,9 @@ namespace RocksmithToTabLib
                 }
                 note.BendValues = note.BendValues.OrderBy(x => x.Start).ToList();
             }
-            // adjust for capo
+            // adjust for capo (clamp at 0 so malformed fret < capo never becomes negative)
             if (note.Fret > 0)
-                note.Fret -= capo;
+                note.Fret = Math.Max(0, note.Fret - capo);
 
             return note;
         }
@@ -435,6 +460,8 @@ namespace RocksmithToTabLib
 
         static void AddSectionNames(Song2014 arrangement, List<Bar> bars)
         {
+            if (arrangement.Sections == null || bars.Count == 0)
+                return;
             var sections = arrangement.Sections.OrderBy(x => x.StartTime);
             int c = 0;
             int b = 0;
@@ -611,7 +638,7 @@ namespace RocksmithToTabLib
             // However, for our exporter it is much easier to handle the flag being set
             // on the first note, so we'll go through all notes and move the flag one note
             // to the left.
-            bool[] hopo = new bool[] { false, false, false, false, false, false };
+            var hopo = new Dictionary<int, bool>();
             for (int b = bars.Count - 1; b >= 0; --b)
             {
                 var bar = bars[b];
@@ -621,7 +648,8 @@ namespace RocksmithToTabLib
                     foreach (var kvp in chord.Notes)
                     {
                         bool temp = kvp.Value.Hopo;
-                        kvp.Value.Hopo = hopo[kvp.Key];
+                        hopo.TryGetValue(kvp.Key, out bool nextHopo);
+                        kvp.Value.Hopo = nextHopo;
                         hopo[kvp.Key] = temp;
                     }
                 }
@@ -774,7 +802,7 @@ namespace RocksmithToTabLib
                                         Console.WriteLine("  WARNING: Cannot split slide! Leaving incomplete as is...");
                                         continue;
                                     }
-                                    var newChord = SplitChord(chord, bar.GetDurationLength(chord.Start, duration));
+                                    var newChord = SplitChord(chord, chord.Start + bar.GetDurationLength(chord.Start, duration));
                                     foreach (var kvp2 in newChord.Notes)
                                     {
                                         if (kvp2.Value.Slide == Note.SlideType.ToNext)

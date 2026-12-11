@@ -19,8 +19,9 @@ using RocksmithToolkitLib.Extensions;
 
 namespace RocksmithToTabLib
 {
-	public class PSARC
+	public class PSARC : IDisposable
 	{
+		private Stream _ownedStream;
 		private class Header
 		{
 			public uint MagicNumber;
@@ -109,7 +110,7 @@ namespace RocksmithToTabLib
             BigEndianBinaryReader bigEndianBinaryReaderTOC = bigEndianBinaryReader;
             if (this.header.archiveFlags == 4)
             {
-                var decStream = new TempFileStream();
+                var decStream = new MemoryStream();
                 using (var outputStream = new MemoryStream())
                 {
                     PsarcDecryptor.DecryptTOC(str, outputStream, this.header.TotalTOCSize);
@@ -184,8 +185,17 @@ namespace RocksmithToTabLib
 					this.ReadNames();
 				}
 			}
-            //str.Flush();
+            if (tocStream != str)
+            {
+                tocStream.Dispose();
+            }
 		}
+
+        public void Dispose()
+        {
+            _ownedStream?.Dispose();
+            _ownedStream = null;
+        }
 
 	}
 

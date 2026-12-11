@@ -252,7 +252,7 @@ namespace RocksmithToTabLib
                 prevChordId = new List<int>();
                 foreach (var track in score.Tracks)
                 {
-                    tieNotes.Add(new bool[] { false, false, false, false, false, false });
+                    tieNotes.Add(new bool[Math.Max(6, track.NumStrings)]);
                     prevChordId.Add(-1);
                 }
 
@@ -350,13 +350,11 @@ namespace RocksmithToTabLib
             for (int i = trackName.Length; i < 40; ++i)
                 writer.Write((Byte)0);
 
-            // tuning information
+            // tuning information (track.Tuning already holds instrument-accurate MIDI pitches)
             int numStrings = track.NumStrings;
             writer.Write(numStrings);
-            // apparently, we need to transpose bass tunings one octave down
-            int tuningOffset = (track.Instrument == Track.InstrumentType.Bass) ? 12 : 0;
             for (int i = numStrings - 1; i >= 0; --i)
-                writer.Write(track.Tuning[i] - tuningOffset);
+                writer.Write(i < track.Tuning.Length ? track.Tuning[i] : 0);
             for (int i = numStrings; i < 7; ++i)
                 writer.Write((UInt32)0xffffffff);  // padding to fill up to 7 strings
 
@@ -570,7 +568,7 @@ namespace RocksmithToTabLib
             }
             // there seem to be a few accidental ties set in the Rocksmith XMLs
             // so unset the tie status on any strings that weren't in the current chord.
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < tieNotes[trackNumber].Length; ++i)
             {
                 if (!chord.Notes.ContainsKey(i))
                     tieNotes[trackNumber][i] = false;
@@ -605,12 +603,12 @@ namespace RocksmithToTabLib
                     maxFret = Math.Max(template.Frets[i], maxFret);
                 }
             }
-            if (maxFret <= 5)
-                minFret = 1; 
+            if (maxFret <= 5 || minFret > maxFret || minFret < 1)
+                minFret = 1;
             writer.Write((Int32)minFret);
-            // write the frets for each string
+            // write the frets for each string (clamped to >= -1)
             for (int i = 5; i >= 0; --i)
-                writer.Write((Int32)template.Frets[i]);
+                writer.Write((Int32)Math.Max(-1, template.Frets[i]));
             writer.Write((Int32)(-1));  // 7-th string, not used
             
             //for (int i = 0; i < 32; ++i)
@@ -746,9 +744,20 @@ namespace RocksmithToTabLib
             writer.Write((Byte)2);  // bend type; irrelevant, as it will be overwritten by the actual bend points
             writer.Write((Int32)0);  // max bend height; again, irrelevant
 
-            // TODO: Guitar Pro might only support up to 30 bend points, do we need to check this?
-            writer.Write((Int32)bendValues.Count);
-            foreach (var bendValue in bendValues)
+            // Guitar Pro 5 supports up to 30 bend points; cap safely if exceeded.
+            var points = bendValues;
+            if (points.Count > 30)
+            {
+                var sampled = new List<Note.BendValue>(30);
+                for (int i = 0; i < 30; ++i)
+                {
+                    int idx = (int)Math.Round(i * (points.Count - 1) / 29.0);
+                    sampled.Add(points[idx]);
+                }
+                points = sampled;
+            }
+            writer.Write((Int32)points.Count);
+            foreach (var bendValue in points)
             {
                 Int32 position = (Int32)(bendValue.RelativePosition * 60);
                 // GP5 seems to have trouble if step is not a multiple of 25 (quarter bend), or at least
