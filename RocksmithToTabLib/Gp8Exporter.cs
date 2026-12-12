@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
@@ -12,13 +13,19 @@ namespace RocksmithToTabLib
 {
     /// <summary>
     /// Exports Scores to native Guitar Pro 7/8 (.gp) ZIP containers with GP8 score.gpif XML
-    /// and optional Guitar Pro 8 embedded backing audio + per-bar SyncPoints.
+    /// and optional Guitar Pro 8 embedded backing audio + error-bounded SyncPoints.
     /// </summary>
     public class Gp8Exporter
     {
         // Guitar Pro 8 always expresses BackingTrack FramePadding and SyncPoint FrameOffset at 44,100 Hz,
         // independent of the embedded audio file's actual sample rate.
         public const int GpSyncSampleRate = 44100;
+
+        // Maximum allowed interpolation drift (seconds) when pruning redundant bar SyncPoints.
+        public const double MaxSyncDriftSeconds = 0.010;
+
+        // Minimum deviation (seconds) from linear bar timing before emitting an interior sub-bar SyncPoint.
+        public const double SubBarDeviationThresholdSeconds = 0.025;
 
         public void ExportGp(Score score, string fileName, BackingAudioTrack backingAudio = null)
         {
@@ -32,19 +39,29 @@ namespace RocksmithToTabLib
         {
             bool hasAudio = backingAudio?.AudioData != null && backingAudio.AudioData.Length > 0;
             string audioExt = NormalizeAudioExtension(backingAudio?.FileExtension);
-            string assetPath = hasAudio ? $"Content/Assets/backing-track{audioExt}" : null;
+            string assetSha1Uuid = hasAudio ? ComputeAssetSha1Uuid(backingAudio.AudioData) : null;
+            string assetPath = hasAudio ? $"Content/Assets/{assetSha1Uuid}{audioExt}" : null;
 
             string gpifXml = BuildGpifXml(score, hasAudio ? backingAudio : null, assetPath);
             byte[] binaryStylesheet = BuildBinaryStylesheet();
             byte[] partConfig = BuildPartConfiguration(score);
             byte[] layoutConfig = BuildLayoutConfiguration(score);
+            byte[] metaJson = BuildMetaJson(hasAudio);
+            byte[] preferencesJson = BuildPreferencesJson(hasAudio);
 
             using (var zip = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true))
             {
                 WriteZipEntry(zip, "VERSION", Encoding.UTF8.GetBytes("7.0"));
+                WriteZipEntry(zip, "meta.json", metaJson);
+                zip.CreateEntry("Content/");
+                if (hasAudio)
+                {
+                    zip.CreateEntry("Content/Assets/");
+                }
                 WriteZipEntry(zip, "Content/BinaryStylesheet", binaryStylesheet);
                 WriteZipEntry(zip, "Content/PartConfiguration", partConfig);
                 WriteZipEntry(zip, "Content/LayoutConfiguration", layoutConfig);
+                WriteZipEntry(zip, "Content/Preferences.json", preferencesJson);
                 WriteZipEntry(zip, "Content/score.gpif", new UTF8Encoding(false).GetBytes(gpifXml));
 
                 if (hasAudio)
@@ -57,9 +74,11 @@ namespace RocksmithToTabLib
         public string BuildGpifXml(Score score, BackingAudioTrack backingAudio = null, string assetPath = null)
         {
             bool hasAudio = backingAudio?.AudioData != null && backingAudio.AudioData.Length > 0;
+            string audioExt = NormalizeAudioExtension(backingAudio?.FileExtension);
+            string assetSha1Uuid = hasAudio ? ComputeAssetSha1Uuid(backingAudio.AudioData) : null;
             if (hasAudio && string.IsNullOrEmpty(assetPath))
             {
-                assetPath = $"Content/Assets/backing-track{NormalizeAudioExtension(backingAudio.FileExtension)}";
+                assetPath = $"Content/Assets/{assetSha1Uuid}{audioExt}";
             }
 
             var gpif = new XElement("GPIF");
@@ -77,18 +96,21 @@ namespace RocksmithToTabLib
             var primaryTrack = score.Tracks.OrderByDescending(t => t.Bars.Count).FirstOrDefault();
             int totalBars = primaryTrack?.Bars.Count ?? 0;
 
-            double initialPaddingMs = 0.0;
+            long framePadding = 0;
             if (hasAudio && primaryTrack != null && totalBars > 0)
             {
-                double firstBarAudioSeconds = primaryTrack.Bars[0].Start + backingAudio.SongOffsetSeconds;
-                initialPaddingMs = firstBarAudioSeconds * 1000.0;
+                // In Rocksmith 2014, bar.Start (from ebeats[].Time) is already the absolute
+                // timestamp in seconds from the start of the .wem/.ogg audio file (including
+                // any baked-in leading silence, e.g. 10.0s on ODLCs). Do not add SongOffset.
+                double firstBarAudioSeconds = Math.Max(0.0, primaryTrack.Bars[0].Start);
+                framePadding = -(long)Math.Round(firstBarAudioSeconds * GpSyncSampleRate, MidpointRounding.AwayFromZero);
             }
 
-            gpif.Add(BuildMasterTrackElement(score, primaryTrack, hasAudio ? backingAudio : null, initialPaddingMs));
+            gpif.Add(BuildMasterTrackElement(score, primaryTrack, hasAudio ? backingAudio : null, framePadding));
 
             if (hasAudio)
             {
-                gpif.Add(BuildBackingTrackElement(initialPaddingMs));
+                gpif.Add(BuildBackingTrackElement(framePadding));
             }
 
             gpif.Add(new XElement("AudioTracks"));
@@ -219,9 +241,12 @@ namespace RocksmithToTabLib
 
             if (hasAudio)
             {
+                string originalFileName = $"backing-track{audioExt}";
                 gpif.Add(new XElement("Assets",
                     new XElement("Asset",
                         new XAttribute("id", "0"),
+                        new XElement("OriginalFilePath", new XCData(originalFileName)),
+                        new XElement("OriginalFileSha1", new XCData(assetSha1Uuid)),
                         new XElement("EmbeddedFilePath", new XCData(assetPath)))));
             }
 
@@ -267,7 +292,121 @@ namespace RocksmithToTabLib
                 new XElement("MultiVoice", "0>"));
         }
 
-        private static XElement BuildMasterTrackElement(Score score, Track primaryTrack, BackingAudioTrack backingAudio, double initialPaddingMs)
+        private readonly struct SyncAnchor
+        {
+            public readonly int BarIndex;
+            public readonly double Position;
+            public readonly double QuarterPos;
+            public readonly double AudioSec;
+            public readonly int OriginalTempo;
+
+            public SyncAnchor(int barIndex, double position, double quarterPos, double audioSec, int originalTempo)
+            {
+                BarIndex = barIndex;
+                Position = position;
+                QuarterPos = quarterPos;
+                AudioSec = audioSec;
+                OriginalTempo = originalTempo;
+            }
+        }
+
+        private static List<SyncAnchor> BuildPrunedSyncAnchors(Track primaryTrack)
+        {
+            var candidates = new List<SyncAnchor>();
+            double cumulativeQuarters = 0.0;
+            double prevAudioSec = -1.0;
+
+            for (int i = 0; i < primaryTrack.Bars.Count; ++i)
+            {
+                var bar = primaryTrack.Bars[i];
+                int nom = Math.Max(1, bar.TimeNominator);
+                int den = Math.Max(1, bar.TimeDenominator);
+                double barQuarters = nom * (4.0 / den);
+                double barStartSec = Math.Max(0.0, bar.Start);
+                double barEndSec = Math.Max(barStartSec + 0.05, bar.End);
+                int displayBpm = Math.Max(20, bar.BeatsPerMinute);
+
+                if (candidates.Count == 0 || barStartSec > prevAudioSec + 0.001)
+                {
+                    candidates.Add(new SyncAnchor(i, 0.0, cumulativeQuarters, barStartSec, displayBpm));
+                    prevAudioSec = barStartSec;
+                }
+
+                // Sub-bar SyncPoints for rubato, fermatas, or mid-bar tempo shifts
+                if (nom > 1 && bar.BeatTimes != null && bar.BeatTimes.Count > 1)
+                {
+                    double barSpan = barEndSec - barStartSec;
+                    for (int k = 1; k < nom && k < bar.BeatTimes.Count; ++k)
+                    {
+                        double pos = (double)k / nom;
+                        double beatSec = bar.BeatTimes[k];
+                        if (beatSec <= prevAudioSec + 0.005 || beatSec >= barEndSec - 0.005)
+                            continue;
+
+                        double linearSec = barStartSec + barSpan * pos;
+                        if (Math.Abs(beatSec - linearSec) > SubBarDeviationThresholdSeconds)
+                        {
+                            candidates.Add(new SyncAnchor(i, pos, cumulativeQuarters + barQuarters * pos, beatSec, displayBpm));
+                            prevAudioSec = beatSec;
+                        }
+                    }
+                }
+
+                cumulativeQuarters += barQuarters;
+            }
+
+            // Final bar end anchor (Position = 1), matching native Guitar Pro 8 exports
+            int lastIdx = primaryTrack.Bars.Count - 1;
+            var lastBar = primaryTrack.Bars[lastIdx];
+            double lastEndSec = Math.Max(prevAudioSec + 0.01, lastBar.End);
+            candidates.Add(new SyncAnchor(lastIdx, 1.0, cumulativeQuarters, lastEndSec, Math.Max(20, lastBar.BeatsPerMinute)));
+
+            if (candidates.Count <= 2)
+                return candidates;
+
+            // Error-bounded greedy line simplification: drop redundant intermediate anchors
+            // only when linear musical-time interpolation stays within MaxSyncDriftSeconds (10 ms)
+            // of every skipped anchor.
+            var kept = new List<SyncAnchor> { candidates[0] };
+            int cur = 0;
+            int n = candidates.Count;
+
+            while (cur < n - 1)
+            {
+                int best = cur + 1;
+                for (int next = cur + 2; next < n; ++next)
+                {
+                    double dqTotal = candidates[next].QuarterPos - candidates[cur].QuarterPos;
+                    double dtTotal = candidates[next].AudioSec - candidates[cur].AudioSec;
+                    if (dqTotal <= 0.0 || dtTotal <= 0.0)
+                        break;
+
+                    bool withinTolerance = true;
+                    for (int mid = cur + 1; mid < next; ++mid)
+                    {
+                        double frac = (candidates[mid].QuarterPos - candidates[cur].QuarterPos) / dqTotal;
+                        double predictedSec = candidates[cur].AudioSec + dtTotal * frac;
+                        if (Math.Abs(predictedSec - candidates[mid].AudioSec) > MaxSyncDriftSeconds)
+                        {
+                            withinTolerance = false;
+                            break;
+                        }
+                    }
+
+                    if (withinTolerance)
+                        best = next;
+                    else
+                        break;
+                }
+
+                kept.Add(candidates[best]);
+                cur = best;
+            }
+
+            return kept;
+        }
+
+        private static XElement BuildMasterTrackElement(Score score, Track primaryTrack, BackingAudioTrack backingAudio, long framePadding)
         {
             var masterTrack = new XElement("MasterTrack");
             masterTrack.Add(new XElement("Tracks", string.Join(" ", Enumerable.Range(0, score.Tracks.Count))));
@@ -299,30 +438,39 @@ namespace RocksmithToTabLib
 
                 if (backingAudio != null && primaryTrack.Bars.Count > 0)
                 {
-                    for (int i = 0; i < primaryTrack.Bars.Count; ++i)
+                    var anchors = BuildPrunedSyncAnchors(primaryTrack);
+                    double lastSegmentBpm = initialBpm;
+
+                    for (int i = 0; i < anchors.Count; ++i)
                     {
-                        var bar = primaryTrack.Bars[i];
-                        double barAudioMs = (bar.Start + backingAudio.SongOffsetSeconds) * 1000.0;
-                        long frameOffset = (long)Math.Floor(((barAudioMs - initialPaddingMs) / 1000.0) * GpSyncSampleRate + 0.5);
+                        var anchor = anchors[i];
+                        long frameOffset = (long)Math.Round(anchor.AudioSec * GpSyncSampleRate, MidpointRounding.AwayFromZero) + framePadding;
 
-                        double barLen = Math.Max(0.05, bar.End - bar.Start);
-                        double avgBeatSec = barLen / Math.Max(1, bar.TimeNominator);
-                        double exactBpm = (4.0 / Math.Max(1, bar.TimeDenominator)) * (60.0 / avgBeatSec);
-                        exactBpm = Math.Clamp(exactBpm, 20.0, 400.0);
-
-                        int displayBpm = Math.Max(20, bar.BeatsPerMinute);
+                        double modifiedTempo;
+                        if (i < anchors.Count - 1)
+                        {
+                            var next = anchors[i + 1];
+                            double dq = next.QuarterPos - anchor.QuarterPos;
+                            double dt = Math.Max(0.001, next.AudioSec - anchor.AudioSec);
+                            modifiedTempo = Math.Clamp((dq * 60.0) / dt, 20.0, 400.0);
+                            lastSegmentBpm = modifiedTempo;
+                        }
+                        else
+                        {
+                            modifiedTempo = lastSegmentBpm;
+                        }
 
                         automations.Add(new XElement("Automation",
                             new XElement("Type", "SyncPoint"),
                             new XElement("Linear", "false"),
-                            new XElement("Bar", i),
-                            new XElement("Position", "0"),
-                            new XElement("Visible", i == 0 ? "true" : "false"),
+                            new XElement("Bar", anchor.BarIndex),
+                            new XElement("Position", anchor.Position.ToString("0.######", CultureInfo.InvariantCulture)),
+                            new XElement("Visible", "true"),
                             new XElement("Value",
-                                new XElement("BarIndex", i),
+                                new XElement("BarIndex", anchor.BarIndex),
                                 new XElement("BarOccurrence", 0),
-                                new XElement("ModifiedTempo", exactBpm.ToString("0.###", CultureInfo.InvariantCulture)),
-                                new XElement("OriginalTempo", displayBpm.ToString(CultureInfo.InvariantCulture)),
+                                new XElement("ModifiedTempo", modifiedTempo.ToString("0.#####", CultureInfo.InvariantCulture)),
+                                new XElement("OriginalTempo", anchor.OriginalTempo.ToString(CultureInfo.InvariantCulture)),
                                 new XElement("FrameOffset", frameOffset.ToString(CultureInfo.InvariantCulture)))));
                     }
                 }
@@ -342,24 +490,22 @@ namespace RocksmithToTabLib
             return masterTrack;
         }
 
-        private static XElement BuildBackingTrackElement(double initialPaddingMs)
+        private static XElement BuildBackingTrackElement(long framePadding)
         {
-            long framePadding = (long)Math.Truncate(-1.0 * (initialPaddingMs / 1000.0) * GpSyncSampleRate);
-
             return new XElement("BackingTrack",
                 new XElement("IconId", "21"),
                 new XElement("Color", "0 0 0"),
                 new XElement("Name", new XCData("Audio Track")),
                 new XElement("ShortName", new XCData("a.track")),
                 new XElement("PlaybackState", "Default"),
+                new XElement("ChannelStrip",
+                    new XElement("Parameters", "0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.000000 0.500000 0.500000 0.800000 0.500000 0.500000 0.500000")),
                 new XElement("Enabled", "true"),
                 new XElement("Source", "Local"),
                 new XElement("AssetId", "0"),
-                new XElement("ChannelStrip",
-                    new XElement("Parameters", "0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.500000 0.000000 0.500000 0.500000 0.800000 0.500000 0.500000 0.500000"),
-                    new XElement("YouTubeVideoUrl", string.Empty),
-                    new XElement("Filter", "6"),
-                    new XElement("FramesPerPixel", "400")),
+                new XElement("YouTubeVideoUrl", string.Empty),
+                new XElement("Filter", "6"),
+                new XElement("FramesPerPixel", "400"),
                 new XElement("FramePadding", framePadding.ToString(CultureInfo.InvariantCulture)),
                 new XElement("Semitones", "0"),
                 new XElement("Cents", "0"));
@@ -915,6 +1061,28 @@ namespace RocksmithToTabLib
             {
                 es.Write(data, 0, data.Length);
             }
+        }
+
+        public static string ComputeAssetSha1Uuid(byte[] audioData)
+        {
+            byte[] hash = SHA1.HashData(audioData);
+            string hex = Convert.ToHexString(hash).ToLowerInvariant();
+            return $"{hex.Substring(0, 8)}-{hex.Substring(8, 4)}-{hex.Substring(12, 4)}-{hex.Substring(16, 4)}-{hex.Substring(20, 12)}";
+        }
+
+        private static byte[] BuildMetaJson(bool hasAudio)
+        {
+            string json = hasAudio
+                ? "{\n    \"hasAudio\": true,\n    \"version\": \"1.0.0\"\n}\n"
+                : "{\n    \"hasAudio\": false,\n    \"version\": \"1.0.0\"\n}\n";
+            return new UTF8Encoding(false).GetBytes(json);
+        }
+
+        private static byte[] BuildPreferencesJson(bool hasAudio)
+        {
+            string visible = hasAudio ? "true" : "false";
+            string json = "{\"tonality\":{\"isActive\":false,\"value\":0},\"tempo\":{\"isActive\":false,\"mode\":\"Constant\",\"constantTempo\":100,\"constantBPM\":100,\"fromTempo\":70,\"toTempo\":100,\"step\":10,\"repeatCount\":1},\"view\":{\"globalViewHeight\":-1,\"globalViewCurrentTrackFocusFactor\":0.5,\"backingTrackVisible\":" + visible + ",\"backingTrackHeight\":240}}";
+            return new UTF8Encoding(false).GetBytes(json);
         }
 
         private static string NormalizeAudioExtension(string ext)
