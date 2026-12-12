@@ -2,6 +2,6 @@
 {
     public class VersionInfo
     {
-        public static readonly string VERSION = "2.0.1";
+        public static readonly string VERSION = "2.0.2";
     }
 }

@@ -8,9 +8,9 @@
     <StartupObject>RocksmithToTab.Program</StartupObject>
     <!-- Use AnyCPU/x64 now that RocksmithToolkitLib.dll is built for x64. -->
     <PlatformTarget>AnyCPU</PlatformTarget>
-    <Version>2.0.1.0</Version>
-    <AssemblyVersion>2.0.1.0</AssemblyVersion>
-    <FileVersion>2.0.1.0</FileVersion>
+    <Version>2.0.2.0</Version>
+    <AssemblyVersion>2.0.2.0</AssemblyVersion>
+    <FileVersion>2.0.2.0</FileVersion>
     <Copyright>Copyright © Holger Frydrych 2016,  Tobias Wahl 2024 / 2026</Copyright>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
